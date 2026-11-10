@@ -10,6 +10,8 @@
   /* open the form directly if the visitor chose "skip the policy next time" */
   try { if ((JSON.parse(localStorage.getItem('udyog-settings') || '{}') || {}).skipPolicy) document.documentElement.className = 'mode-form'; } catch (e) { /* ignore */ }
 </script>
+<link rel="icon" type="image/png" href="assets/logo/udyog-icon.png">
+<link rel="apple-touch-icon" href="assets/logo/udyog-icon.png">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -19,8 +21,8 @@
   <header class="pv-bar">
     <div class="pv-bar-in">
       <div class="pv-brand">
-        <span class="pv-mark"><i data-icon="book-open"></i></span>
-        <div><strong>উদ্যোগ (UDYOG)</strong><span>নীতিমালা ও আবেদন সহায়িকা</span></div>
+        <img class="brand-logo" src="assets/logo/udyog_eng.png" alt="UDYOG — Upazila-Driven Youth Opportunity for Growth" width="588" height="171">
+        <span class="pv-brand-sub">নীতিমালা ও<br>আবেদন সহায়িকা</span>
       </div>
       <a class="dev-badge" href="https://tnxbd.com" target="_blank" rel="noopener" title="Developed by TNXBD IT SOLUTION">
         <span>Developed by</span><img src="assets/brand/tnxbd-logo.webp" alt="TNXBD IT SOLUTION" width="75" height="24">
@@ -170,7 +172,7 @@
 <div class="app" id="app">
   <aside class="sidebar" id="sidebar" aria-label="মেনু">
     <div class="sb-head">
-      <div class="sb-brand"><span class="sb-mark"><i data-icon="file-text"></i></span><div><strong>উদ্যোগ (UDYOG)</strong><span>আবেদন ফরম</span></div></div>
+      <div class="sb-brand"><img class="brand-logo" src="assets/logo/udyog_eng.png" alt="UDYOG — Upazila-Driven Youth Opportunity for Growth" width="588" height="171"><span>আবেদন ফরম</span></div>
       <button type="button" class="sb-close" id="sbClose" aria-label="মেনু বন্ধ করুন"><i data-icon="x"></i></button>
     </div>
 
