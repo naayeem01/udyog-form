@@ -195,7 +195,7 @@
         if (f.list) {
           const dl = document.createElement('datalist'); dl.id = 'dl-' + f.id;
           f.list.forEach((o) => { const op = document.createElement('option'); op.value = o; dl.appendChild(op); });
-          dlHost.appendChild(dl); el.setAttribute('list', dl.id);
+          dlHost.appendChild(dl);   // data only: the list is shown by our own dropdown
         }
       } else {
         el = document.createElement('textarea'); el.rows = 1; el.wrap = 'soft';
@@ -306,6 +306,11 @@
   function onBlur(f, el) {
     let v = el.value.trim() === '' ? '' : el.value.replace(/[ \t]+$/gm, '');
     if (f.num) v = fmtMoney(v);
+    if (f.helper === 'dob') {
+      const iso = parseDob(v);
+      if (iso) { data._dobIso = iso; v = dobText(iso); }
+      else if (!v) delete data._dobIso;
+    }
     if (v !== (data[f.id] || '')) { setVal(f, v); recalc(f.id); changed(); }
   }
   function onKey(f, el, e) {
@@ -375,10 +380,12 @@
   }
   function checkTotals() {
     const x = parseNum(data.p4_k1), t = parseNum(data.p4_total);
-    const el = els.p4_total;
+    const el = els.p4_total; if (!el) return;
     if (x !== null && t !== null && Math.abs(x - t) > 0.5) {
       el.title = 'লক্ষ্য করুন: সর্বমোট (' + data.p4_total + ') এবং (ক) ০১ মোট মূলধন (' + data.p4_k1 + ') সমান নয়';
-      el.classList.add('overflow');
+      el.classList.add('overflow'); el.dataset.mismatch = '1';
+    } else if (el.dataset.mismatch) {
+      delete el.dataset.mismatch; refresh(byId.p4_total);   // totals agree again: drop the warning
     }
   }
   /** "DD/MM/YYYY; ৩০/১১/২০২৬ তারিখে বয়স: …" from an ISO date (YYYY-MM-DD) */
@@ -417,14 +424,9 @@
   }
 
   /* ---------------- helpers: DOB, staff, today, copy address ---------------- */
-  let pickFor = null;
   function helper(f) {
     if (f.helper === 'dob') {
-      pickFor = f;
-      const dp = $('datePick');
-      dp.value = data._dobIso || '2000-01-01';
-      dp.max = '2026-11-30';
-      try { dp.showPicker(); } catch (_) { dp.focus(); dp.click(); }
+      openDob(f);
     } else if (f.helper === 'today') {
       const d = new Date();
       setVal(f, digits(String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear()));
@@ -433,11 +435,74 @@
       openStaff(f);
     }
   }
-  function onDatePicked() {
-    const v = $('datePick').value; if (!v || !pickFor) return;
-    data._dobIso = v;
-    setVal(pickFor, dobText(v));
-    changed();
+  /* ----- date of birth: own day / month / year picker (works the same on every browser and phone),
+   *       with the age on the deadline and the 18–28 limit shown while choosing ----- */
+  const DOB_MONTHS = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+  const MIN_AGE = 18, MAX_AGE = 28;
+  const isoOf = (y, m, d) => y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  const daysIn = (y, m) => new Date(y || 2000, m || 1, 0).getDate();
+  /** "15/03/2000", "১৫-০৩-২০০০", "15.3.2000" or "2000-03-15" → ISO date, else null */
+  function parseDob(v) {
+    const t = toEn(v || '').trim();
+    let m = /^(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{4})$/.exec(t), y, mo, d;
+    if (m) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+    else if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+    else return null;
+    if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || y < 1900 || y > DEADLINE.y) return null;
+    return isoOf(y, mo, d);
+  }
+  let pickFor = null;
+  function openDob(f) {
+    pickFor = f;
+    const ySel = $('dobY'), mSel = $('dobM'), dSel = $('dobD');
+    if (!ySel.options.length) {
+      const opt = (sel, v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+      opt(dSel, '', 'দিন'); opt(mSel, '', 'মাস'); opt(ySel, '', 'বছর');
+      DOB_MONTHS.forEach((n, i) => opt(mSel, i + 1, toBn(i + 1) + ' – ' + n));
+      for (let y = DEADLINE.y - 14; y >= 1960; y--) opt(ySel, y, toBn(y));
+    }
+    const cur = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data._dobIso || parseDob(data[f.id]) || '');
+    ySel.value = cur ? +cur[1] : ''; mSel.value = cur ? +cur[2] : '';
+    fillDays(cur ? +cur[3] : '');
+    $('dobClear').hidden = !data[f.id];
+    $('dobPop').hidden = false;
+    dobPreview();
+    (cur ? $('dobOk') : dSel).focus();
+  }
+  function fillDays(keep) {
+    const dSel = $('dobD'), y = +$('dobY').value, m = +$('dobM').value, n = daysIn(y, m || 1);
+    const prev = keep !== undefined ? String(keep) : dSel.value;
+    while (dSel.options.length > 1) dSel.remove(1);
+    for (let d = 1; d <= (m ? n : 31); d++) { const o = document.createElement('option'); o.value = d; o.textContent = toBn(d); dSel.appendChild(o); }
+    dSel.value = prev && +prev <= dSel.options.length - 1 ? prev : '';
+  }
+  function dobChosen() {
+    const y = +$('dobY').value, m = +$('dobM').value, d = +$('dobD').value;
+    return y && m && d ? isoOf(y, m, d) : null;
+  }
+  function dobPreview() {
+    const iso = dobChosen(), box = $('dobAge');
+    $('dobOk').disabled = !iso;
+    if (!iso) { box.className = 'dob-age'; box.textContent = 'দিন, মাস ও বছর বাছাই করুন'; return; }
+    const age = ageYears(iso);
+    const ok = age >= MIN_AGE && age <= MAX_AGE;
+    box.className = 'dob-age ' + (ok ? 'ok' : 'bad');
+    box.innerHTML = icon(ok ? 'circle-check' : 'triangle-alert');
+    const t = document.createElement('span');
+    t.textContent = dobText(iso, true).split('; ')[1] + ' — ' + (ok ? 'বয়সসীমার মধ্যে (১৮–২৮ বছর)'
+      : age > MAX_AGE ? 'বয়স ২৮ বছরের বেশি, এই কর্মসূচিতে আবেদন করা যাবে না' : 'বয়স ১৮ বছরের কম, আবেদন করা যাবে না');
+    box.appendChild(t);
+  }
+  function closeDob(action) {
+    const f = pickFor;
+    if (f && action === 'ok') {
+      const iso = dobChosen();
+      if (iso) { data._dobIso = iso; setVal(f, dobText(iso)); changed(); }
+    } else if (f && action === 'clear') {
+      delete data._dobIso; setVal(f, ''); changed();
+    }
+    $('dobPop').hidden = true; pickFor = null;
+    if (f && !sheet.f && els[f.id]) els[f.id].focus({ preventScroll: true });
   }
   let staffFor = null;
   function openStaff(f) {
@@ -451,7 +516,9 @@
       const t = $('staffTotal').value, w = $('staffFemale').value;
       if (t !== '') { setVal(staffFor, digits('মোট ' + t + ' জন, তন্মধ্যে নারী ' + (w || 0) + ' জন')); changed(); }
     }
-    $('staffPop').hidden = true; if (staffFor) els[staffFor.id].focus(); staffFor = null;
+    $('staffPop').hidden = true;
+    if (sheet.f) esIn().focus(); else if (staffFor) els[staffFor.id].focus();
+    staffFor = null;
   }
   function tool(id) {
     if (id === 'copyAddr') {
@@ -646,9 +713,13 @@
     emit('beforeprint');
     setTimeout(() => window.print(), 80);
   }
-  function flushActive() { const a = document.activeElement; if (a && a.classList && a.classList.contains('f')) a.blur(); }
+  function flushActive() {
+    if (sheet.f) closeEditor();
+    const a = document.activeElement; if (a && a.classList && a.classList.contains('f')) a.blur();
+  }
   function focusField(id) {
     const el = els[id]; if (!el) return;
+    if (isTouch() && byId[id].kind !== 'image') { openEditor(id); return; }
     if (document.body.classList.contains('preview')) { $('preview').checked = false; document.body.classList.remove('preview'); }
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setTimeout(() => {
@@ -657,6 +728,476 @@
       el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
       setTimeout(() => el.classList.remove('flash'), 1800);
     }, 350);
+  }
+
+  /* ---------------- searchable suggestion lists (desktop dropdown + phone sheet) ----------------
+   * Options live in the hidden <datalist id="dl-…"> elements (bd-geo.js narrows the upazila list there);
+   * the browser's own datalist popup is never used. Matching forgives spelling: Bangla letters that sound
+   * alike are treated as equal, and English spelling works too ("dhaka" → ঢাকা, "comilla" → কুমিল্লা). */
+  const GEO = window.UDYOG_GEO;
+  const fixNukta = (s) => String(s || '').replace(/ড়/g, 'ড়').replace(/ঢ়/g, 'ঢ়').replace(/য়/g, 'য়');
+  const BN_C = { 'ক': 'k', 'খ': 'kh', 'গ': 'g', 'ঘ': 'gh', 'ঙ': 'ng', 'চ': 'ch', 'ছ': 'chh', 'জ': 'j', 'ঝ': 'jh', 'ঞ': 'n', 'ট': 't', 'ঠ': 'th',
+    'ড': 'd', 'ঢ': 'dh', 'ণ': 'n', 'ত': 't', 'থ': 'th', 'দ': 'd', 'ধ': 'dh', 'ন': 'n', 'প': 'p', 'ফ': 'ph', 'ব': 'b', 'ভ': 'bh', 'ম': 'm',
+    'য': 'j', 'র': 'r', 'ল': 'l', 'শ': 'sh', 'ষ': 'sh', 'স': 's', 'হ': 'h', 'ড়': 'r', 'ঢ়': 'r', 'য়': '', 'ৎ': 't' };
+  const BN_V = { 'অ': 'o', 'আ': 'a', 'ই': 'i', 'ঈ': 'i', 'উ': 'u', 'ঊ': 'u', 'ঋ': 'ri', 'এ': 'e', 'ঐ': 'oi', 'ও': 'o', 'ঔ': 'ou',
+    'া': 'a', 'ি': 'i', 'ী': 'i', 'ু': 'u', 'ূ': 'u', 'ৃ': 'ri', 'ে': 'e', 'ৈ': 'oi', 'ো': 'o', 'ৌ': 'ou', 'ং': 'ng', 'ঃ': 'h' };
+  const BN_SIGN = /[া-ৌৗ্]/;
+  /** rough Bangla → Latin spelling (with the inherent vowel), only used for matching */
+  function translit(s, nasal) {
+    const a = Array.from(fixNukta(s)); let out = '';
+    for (let i = 0; i < a.length; i++) {
+      const ch = a[i];
+      if (BN_C[ch]) {
+        out += BN_C[ch];
+        const nx = a[i + 1];
+        if (nx && nx !== 'য়' && (BN_C[nx] || nx === 'ং' || nx === 'ঃ')) out += 'o';   // inherent vowel before the next letter
+      } else if (BN_V[ch]) out += BN_V[ch];
+      else if (ch === 'ঁ') out += nasal ? 'n' : '';   // চাঁদপুর is spelt both "chandpur" and "chadpur"
+      else if (!BN_SIGN.test(ch)) out += ch;
+    }
+    return out;
+  }
+  /** one canonical spelling for both the query and the options: kh→k, ch→c, ph→f, v→b, z→j, o→a, no h, no doubles … */
+  const latinKey = (s) => String(s).toLowerCase().replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1')
+    .replace(/ch/g, 'C').replace(/c/g, 'k').replace(/C/g, 'c')
+    .replace(/ph/g, 'f').replace(/[bv]h/g, 'b').replace(/v/g, 'b').replace(/z/g, 'j').replace(/q/g, 'k').replace(/x/g, 'ks')
+    .replace(/([kgjtdsr])h/g, '$1').replace(/ng/g, 'n').replace(/ee/g, 'i').replace(/oo/g, 'u')
+    .replace(/w/g, 'o').replace(/y/g, 'i').replace(/h/g, '').replace(/o/g, 'a').replace(/(.)\1+/g, '$1');
+  const latinCons = (s) => s.replace(/[aeiu]/g, '').replace(/(.)\1+/g, '$1');
+  /** Bangla "sound skeleton": letters that sound alike become one letter */
+  const bnKey = (s) => fixNukta(s).replace(/[ড়ঢ়]/g, 'র').replace(/[ঢধড]/g, 'দ').replace(/ট/g, 'ত').replace(/ঠ/g, 'থ')
+    .replace(/ণ/g, 'ন').replace(/[শষ]/g, 'স').replace(/য/g, 'জ').replace(/ঈ/g, 'ই').replace(/ঊ/g, 'উ').replace(/ী/g, 'ি').replace(/ূ/g, 'ু')
+    .replace(/[্‌‍ঁ\s\-–.]/g, '');
+  const bnCons = (s) => bnKey(s).replace(/[া-ৌৗ]/g, '');
+  // well-known English names that do not sound like the Bangla name
+  const ALIAS = { 'চট্টগ্রাম': ['chittagong', 'ctg'], 'বগুড়া': ['bogra'], 'যশোর': ['jessore'], 'কুমিল্লা': ['comilla'], 'বরিশাল': ['barisal'] };
+  const ALIAS_N = {}; Object.keys(ALIAS).forEach((k) => { ALIAS_N[fixNukta(k)] = ALIAS[k]; });
+  const optKeys = new Map();
+  function keysOf(o) {
+    let k = optKeys.get(o);
+    if (!k) {
+      const ls = Array.from(new Set([translit(o, false), translit(o, true)].concat(ALIAS_N[fixNukta(o.trim())] || []).map(latinKey)));
+      k = { b: bnKey(o), bc: bnCons(o), ls, lcs: ls.map(latinCons) };
+      optKeys.set(o, k);
+    }
+    return k;
+  }
+  const commonPrefix = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+  /** 0 = no match, smaller = better */
+  function rankOpt(o, q) {
+    if (o.trim() === q) return 1;
+    const k = keysOf(o);
+    if (!/[ঀ-৿]/.test(q)) {
+      const l = latinKey(q), c = latinCons(l);
+      if (!l) return 0;
+      if (k.ls.some((x) => x.startsWith(l))) return 2;
+      if (c && k.lcs.some((x) => x.startsWith(c))) return 3;
+      if (l.length >= 3 && k.ls.some((x) => x.includes(l))) return 4;
+      if (c.length >= 2 && k.lcs.some((x) => x.includes(c))) return 5;
+      if (c.length >= 3 && k.lcs.some((x) => commonPrefix(x, c) >= 3)) return 6;
+      return 0;
+    }
+    if (o.startsWith(q)) return 2;
+    const b = bnKey(q), bc = bnCons(q);
+    if (!b) return 0;
+    if (k.b.startsWith(b)) return 3;
+    if (k.b.includes(b)) return 4;
+    if (bc && k.bc.startsWith(bc)) return 5;
+    return 0;
+  }
+  /** {title, items} for a list field; query '' = the whole list */
+  function listOptions(f, query) {
+    const dl = f && f.list ? document.getElementById('dl-' + f.id) : null;
+    if (!dl) return null;
+    const all = Array.from(dl.options, (o) => o.value).filter(Boolean);
+    let title = '';
+    const owner = FIELDS.find((x) => x.geo && x.geo.up === f.id);
+    if (owner && GEO) {
+      const ds = GEO.findDistrict(data[owner.id]);
+      title = ds ? ds + ' জেলার উপজেলা / থানা' : 'আগে জেলা লিখলে শুধু সেই জেলার উপজেলা দেখাবে';
+    }
+    const q = String(query || '').trim();
+    if (!q) return { title, items: all };
+    const scored = [];
+    all.forEach((o, i) => { const r = rankOpt(o, q); if (r) scored.push([r, i, o]); });
+    scored.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return { title, items: scored.map((x) => x[2]) };
+  }
+  const sameOpt = (a, b) => String(a || '').trim() === String(b || '').trim();
+
+  /* ----- desktop dropdown under the focused box ----- */
+  const combo = { f: null, el: null, items: [], hi: -1, typed: false };
+  function comboOpen(f, el) {
+    if (el.readOnly || sheet.f) return;
+    combo.f = f; combo.el = el; combo.typed = false;
+    el.setAttribute('aria-expanded', 'true');
+    comboRender();
+  }
+  function comboClose() {
+    if (!combo.el) return;
+    combo.el.setAttribute('aria-expanded', 'false'); combo.el.removeAttribute('aria-activedescendant');
+    $('combo').hidden = true; $('combo').textContent = '';
+    combo.f = combo.el = null; combo.items = []; combo.hi = -1;
+  }
+  function comboRender() {
+    const f = combo.f, el = combo.el, box = $('combo');
+    const res = listOptions(f, combo.typed ? el.value : '');
+    if (!res || !res.items.length) { box.hidden = true; box.textContent = ''; combo.items = []; combo.hi = -1; return; }
+    combo.items = res.items;
+    const cur = res.items.findIndex((o) => sameOpt(o, el.value));
+    combo.hi = combo.typed ? 0 : cur;
+    box.textContent = '';
+    if (res.title) { const h = document.createElement('li'); h.className = 'cb-title'; h.setAttribute('role', 'presentation'); h.textContent = res.title; box.appendChild(h); }
+    res.items.forEach((o, i) => {
+      const li = document.createElement('li'); li.id = 'cb-' + i; li.className = 'cb-opt'; li.setAttribute('role', 'option');
+      li.dataset.i = i;
+      if (i === cur) { li.classList.add('cur'); li.innerHTML = icon('check'); }
+      li.appendChild(document.createTextNode(o.trim() || o));
+      box.appendChild(li);
+    });
+    box.hidden = false;
+    comboPlace(); comboHi();
+  }
+  function comboHi() {
+    const box = $('combo');
+    box.querySelectorAll('.cb-opt.hi').forEach((x) => { x.classList.remove('hi'); x.setAttribute('aria-selected', 'false'); });
+    const li = combo.hi >= 0 ? $('cb-' + combo.hi) : null;
+    if (li) { li.classList.add('hi'); li.setAttribute('aria-selected', 'true'); combo.el.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); }
+    else combo.el.removeAttribute('aria-activedescendant');
+  }
+  function comboPlace() {
+    const box = $('combo'); if (box.hidden || !combo.el) return;
+    const r = combo.el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > window.innerHeight) { comboClose(); return; }
+    const w = Math.max(r.width, 220), left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+    const below = window.innerHeight - r.bottom - 10, above = r.top - $('toolbar').getBoundingClientRect().bottom - 10;
+    const up = below < 180 && above > below;
+    Object.assign(box.style, { left: left + 'px', width: w + 'px', maxHeight: Math.max(120, Math.min(280, up ? above : below)) + 'px' });
+    if (up) { box.style.top = ''; box.style.bottom = (window.innerHeight - r.top + 2) + 'px'; }
+    else { box.style.bottom = ''; box.style.top = (r.bottom + 2) + 'px'; }
+  }
+  function comboPick(i) {
+    const f = combo.f, el = combo.el, o = combo.items[i];
+    if (!f || o == null) return;
+    el.value = o;
+    onInput(f, el);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) { /* not supported */ }
+    comboClose();
+  }
+  function comboKey(e) {
+    if (!combo.el || e.target !== combo.el || $('combo').hidden) return;
+    const n = combo.items.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      combo.hi = e.key === 'ArrowDown' ? (combo.hi + 1) % n : (combo.hi <= 0 ? n - 1 : combo.hi - 1);
+      comboHi();
+    } else if (e.key === 'Enter' && combo.hi >= 0) {
+      e.preventDefault(); e.stopPropagation(); comboPick(combo.hi);
+    } else if (e.key === 'Tab' && combo.hi >= 0 && combo.typed) {
+      comboPick(combo.hi);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); comboClose();
+    }
+  }
+  function wireCombo() {
+    const box = $('combo');
+    box.addEventListener('pointerdown', (e) => e.preventDefault());   // keep the focus in the box
+    box.addEventListener('click', (e) => { const li = e.target.closest('.cb-opt'); if (li) comboPick(+li.dataset.i); });
+    document.addEventListener('keydown', comboKey, true);
+    window.addEventListener('scroll', () => { if (combo.el) comboPlace(); }, { passive: true });
+    window.addEventListener('resize', () => { if (combo.el) comboPlace(); });
+    FIELDS.forEach((f) => {
+      if (!f.list || !els[f.id]) return;
+      const el = els[f.id];
+      el.removeAttribute('list');
+      el.setAttribute('role', 'combobox'); el.setAttribute('aria-autocomplete', 'list');
+      el.setAttribute('aria-controls', 'combo'); el.setAttribute('aria-expanded', 'false');
+      el.addEventListener('focus', () => comboOpen(f, el));
+      el.addEventListener('click', () => { if (combo.el !== el) comboOpen(f, el); });
+      el.addEventListener('input', () => { if (combo.el !== el) comboOpen(f, el); if (combo.el === el) { combo.typed = true; comboRender(); } });
+      el.addEventListener('blur', () => { if (combo.el === el) comboClose(); });
+    });
+  }
+
+  /* ---------------- touch screens: tap → nearest box → big bottom-sheet editor ----------------
+   * On a phone the page is drawn at ~60% size, so the real boxes are only ~13px tall and iOS zooms
+   * whenever a tiny input gets focus. On touch-only devices the boxes on the page are display-only; a tap
+   * is mapped to PDF points and the box under (or nearest to) it opens in a large editor at the bottom.
+   * On touch-screen laptops a finger tap does the same, while the mouse keeps typing directly in the box. */
+  const touchMq = window.matchMedia ? window.matchMedia('(any-pointer: coarse) and (hover: none)') : null;
+  const forceTouch = /[?&]touch=1(&|$)/.test(location.search);
+  const isTouch = () => forceTouch || !!(touchMq && touchMq.matches);
+  const TAP_SLOP = 10;   // PDF points (~6px on a phone) around a box that still count as a tap on that box
+  const BANK_RX = /^(trk|rd|bank|b[A-Z])/;   // filled by the bank, not by the applicant
+  const groupOf = (f) => (f.group ? FIELDS.filter((x) => x.group === f.group) : [f]);
+  const STEPS = FIELDS.filter((f) => f.kind !== 'image' && !BANK_RX.test(f.id) && (!f.group || groupOf(f)[0] === f));
+  const H_LABEL = { dob: ['calendar', 'জন্ম তারিখ বাছাই'], staff: ['pencil', 'কর্মীর সংখ্যা'], today: ['calendar', 'আজকের তারিখ'] };
+  const sheet = { f: null, composing: false, showErr: false, listTyped: false };
+  let lastPointer = { type: '', t: 0 };
+
+  /** the field at a screen point on a page: inside a box wins (smallest box if several), else the nearest box within TAP_SLOP */
+  function fieldAt(pageEl, cx, cy) {
+    const r = pageEl.getBoundingClientRect(), s = r.width / PG.w, p = +pageEl.dataset.page;
+    const x = (cx - r.left) / s, y = (cy - r.top) / s;
+    let best = null, bestD = Infinity, bestA = Infinity;
+    for (const f of FIELDS) {
+      if (f.page !== p || f.kind === 'image') continue;
+      const [x0, y0, x1, y1] = f.rect;
+      const d = Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1));
+      if (d > TAP_SLOP) continue;
+      const a = (x1 - x0) * (y1 - y0);
+      if (d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && a < bestA)) { best = f; bestD = d; bestA = a; }
+    }
+    return best;
+  }
+  function pageAt(cx, cy) {
+    for (const pg of document.querySelectorAll('#pages .page')) {
+      const r = pg.getBoundingClientRect();
+      if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return pg;
+    }
+    return null;
+  }
+  const fingerTap = () => (lastPointer.type === 'touch' || lastPointer.type === 'pen') && Date.now() - lastPointer.t < 1500;
+  function onPagesPointerDown(e) {
+    lastPointer = { type: e.pointerType || '', t: Date.now() };
+    // touch-screen laptop: a finger on a tiny box must not open the keyboard / zoom on it — the sheet takes over
+    const el = e.target.closest && e.target.closest('.f');
+    if (el && !isTouch() && (e.pointerType === 'touch' || e.pointerType === 'pen')) {
+      el.readOnly = true;
+      setTimeout(() => { el.readOnly = false; }, 700);
+    }
+  }
+  function onPagesTap(e) {
+    if (!isTouch() && !fingerTap()) return;
+    if (e.target.closest('button, a, select, .imgbox') || (e.target.matches('input, textarea') && !e.target.classList.contains('f'))) return;
+    const pg = e.target.closest('.page'); if (!pg) return;
+    const f = fieldAt(pg, e.clientX, e.clientY);
+    if (f) { e.preventDefault(); openEditor(f); }
+  }
+
+  const esIn = () => (sheet.f && sheet.f.kind === 'area' ? $('esArea') : $('esLine'));
+  const sheetValue = (f) => groupOf(f).map((x) => data[x.id] || '').join('');
+  function markEditing(f, onOff) { groupOf(f).forEach((x) => els[x.id] && els[x.id].classList.toggle('editing', onOff)); }
+
+  function openEditor(id) {
+    let f = typeof id === 'string' ? byId[id] : id;
+    if (!f || f.kind === 'image') return;
+    f = groupOf(f)[0];
+    if (sheet.f) commitSheet();
+    if (document.body.classList.contains('preview')) { $('preview').checked = false; document.body.classList.remove('preview'); }
+    if (isNarrow() && !$('drawer').hidden) drawer.close();   // the drawer covers the whole page on phones
+    if (document.body.classList.contains('sb-open')) openSidebar(false);
+    sheet.f = f;
+    const area = f.kind === 'area', inp = area ? $('esArea') : $('esLine'), idx = STEPS.indexOf(f);
+    $('esArea').hidden = !area; $('esLine').hidden = area;
+    $('esArea').removeAttribute('data-field'); $('esLine').removeAttribute('data-field');
+    inp.dataset.field = f.id;   // lets the Bangla phonetic keyboard work in the sheet
+    $('esLabel').textContent = f.group ? f.label.replace(/\s*[০-৯0-9]+$/, '') : f.label;
+    $('esMeta').textContent = 'পৃষ্ঠা ' + toBn(f.page) + '/' + toBn(PG.count) +
+      (idx >= 0 ? ' · ঘর ' + toBn(idx + 1) + '/' + toBn(STEPS.length) : ' · ব্যাংকের অংশ');
+    inp.placeholder = f.group ? toBn(groupOf(f).length) + 'টি অক্ষর একসাথে লিখুন' : (f.ph || '');
+    inp.lang = keepsLatin(f) ? 'en' : 'bn';
+    inp.setAttribute('autocapitalize', f.upper ? 'characters' : 'off');
+    const numeric = !area && (f.num || f.validate === 'nid' || f.digits);
+    inp.inputMode = f.validate === 'phone' ? 'tel' : f.validate === 'email' ? 'email' : numeric ? 'numeric' : 'text';
+    const hb = $('esHelper');
+    if (f.helper && H_LABEL[f.helper]) {
+      hb.hidden = false; hb.innerHTML = icon(H_LABEL[f.helper][0]);
+      hb.appendChild(document.createTextNode(' ' + H_LABEL[f.helper][1]));
+    } else hb.hidden = true;
+    $('esPhon').hidden = keepsLatin(f) || f.kind === 'char' || !!f.num || !!f.validate;
+    $('esPrev').disabled = idx === 0;
+    $('esNext').disabled = idx >= STEPS.length - 1;
+    inp.value = sheetValue(f);
+    sheet.showErr = !!inp.value;   // a box that already has text shows its problem at once
+    sheet.listTyped = false;
+    rememberField(f.id);
+    markEditing(f, true);
+    $('editSheet').hidden = false; document.body.classList.add('es-open');
+    placeSheet();
+    updateSheetInfo();
+    // focus inside the tap itself so phones open the keyboard
+    try { inp.focus({ preventScroll: true }); } catch (_) { inp.focus(); }
+    try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) { /* not supported */ }
+    revealField();
+    setTimeout(revealField, 350);   // again once the on-screen keyboard has opened
+  }
+  function commitSheet() {
+    const f = sheet.f; if (!f) return;
+    const inp = esIn();
+    if (UDYOG.phonetic && UDYOG.phonetic.flush(inp)) onSheetInput();   // convert the last typed word too
+    if (!f.group) onBlur(f, els[f.id]);
+    markEditing(f, false);
+    sheet.f = null; sheet.composing = false;
+  }
+  function closeEditor() {
+    if (!sheet.f) return;
+    const inp = esIn();
+    commitSheet();
+    $('editSheet').hidden = true; document.body.classList.remove('es-open');
+    inp.blur();
+  }
+  function stepEditor(d) {
+    const i = STEPS.indexOf(sheet.f);
+    const nx = i < 0 ? STEPS[0] : STEPS[i + d];
+    if (nx) openEditor(nx); else closeEditor();
+  }
+  /** jump to the next required box that is still empty (wraps around); the photo is handled last */
+  function nextEmpty() {
+    const miss = missingFields().filter(Boolean);
+    const ids = new Set(miss.map((f) => groupOf(f)[0].id));
+    const i = STEPS.indexOf(sheet.f);
+    for (let k = 1; k <= STEPS.length; k++) {
+      const s = STEPS[(Math.max(i, -1) + k) % STEPS.length];
+      if (s !== sheet.f && ids.has(s.id)) { openEditor(s); return; }
+    }
+    if (miss.some((f) => f.kind === 'image')) {
+      closeEditor(); focusField(miss.find((f) => f.kind === 'image').id);
+      toast('শুধু ছবি বাকি — ছবির ঘরে ট্যাপ করে ছবি যুক্ত করুন', 4000, 'info');
+      return;
+    }
+    toast('সব প্রয়োজনীয় ঘর পূরণ হয়েছে', 3000, 'ok');
+  }
+  function onSheetInput(e) {
+    const f = sheet.f; if (!f) return;
+    const inp = esIn();
+    if (e && e.isComposing) sheet.composing = true;
+    if (e) sheet.listTyped = true;
+    if (f.group) {
+      const grp = groupOf(f);
+      const gs = graphemes(inp.value.replace(/\s/g, '')).slice(0, grp.length);
+      grp.forEach((x, i) => { let c = gs[i] || ''; if (c && !keepsLatin(x) && settings.bnDigits) c = toBn(c); setVal(x, c); });
+      changed();
+    } else {
+      const el = els[f.id];
+      el.value = inp.value;
+      onInput(f, el);
+    }
+    if (!sheet.composing) { const v = sheetValue(f); if (v !== inp.value) keepCaret(inp, v); }
+    updateSheetInfo();
+  }
+  /** keep the editor in step when the value is changed from elsewhere (date picker, staff pop-up, auto fill) */
+  function syncSheet() {
+    if (!sheet.f || sheet.composing) return;
+    const inp = esIn(), v = sheetValue(sheet.f);
+    if (inp.value !== v) { keepCaret(inp, v); updateSheetInfo(); }
+  }
+  /** has the person finished typing this value? (so a half-typed phone number is not shown as an error) */
+  function looksComplete(f, v) {
+    const dg = toEn(v).replace(/\D/g, '');
+    if (f.validate === 'phone') return dg.length >= 11;
+    if (f.validate === 'nid') return dg.length >= 17;
+    return false;
+  }
+  function updateSheetInfo() {
+    const f = sheet.f; if (!f) return;
+    const v = sheetValue(f), hint = $('esHint'), cnt = $('esCount');
+    let msg = '', cls = '';
+    if (!f.group && v) {
+      const err = (sheet.showErr || looksComplete(f, v)) ? validate(f, v) : '';
+      const L = layout(f, v), max = f.fs || 11;
+      if (err) { msg = err; cls = 'err'; }
+      else if (!L.ok) { msg = 'লেখা ঘরের চেয়ে বড় — একটু সংক্ষেপ করুন'; cls = 'warn'; }
+      else if (L.fs < max - 0.01) {
+        const sz = digits(String(Math.round(L.fs * 2) / 2), true);
+        if (L.fs < 7) { msg = 'ছাপায় অক্ষর ছোট হয়ে যাচ্ছে (' + sz + 'pt) — সংক্ষেপ করলে পড়তে সুবিধা হবে'; cls = 'warn'; }
+        else msg = 'ঘরে ফিট করতে ছাপায় অক্ষরের আকার ' + sz + 'pt';
+      }
+    }
+    hint.textContent = msg; hint.className = cls;
+    if (f.words) {
+      const n = v.trim() ? v.trim().split(/\s+/).length : 0;
+      cnt.textContent = toBn(n) + '/' + toBn(f.words) + ' শব্দ'; cnt.className = n > f.words ? 'err' : '';
+    } else if (f.group) {
+      cnt.textContent = toBn(graphemes(v).length) + '/' + toBn(groupOf(f).length); cnt.className = '';
+    } else { cnt.textContent = ''; cnt.className = ''; }
+    renderList();
+  }
+  /** the suggestion list inside the sheet: big rows, the whole list while the box is untouched,
+   *  filtered (spelling-tolerant) once the person types */
+  function renderList() {
+    const box = $('esList'), f = sheet.f;
+    box.textContent = '';
+    const res = f && !f.group ? listOptions(f, sheet.listTyped ? esIn().value : '') : null;
+    if (!res || !res.items.length) { box.hidden = true; return; }
+    const v = esIn().value;
+    if (res.title) { const h = document.createElement('div'); h.className = 'es-ltitle'; h.textContent = res.title; box.appendChild(h); }
+    res.items.forEach((o) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'es-opt'; b.setAttribute('role', 'option');
+      const cur = sameOpt(o, v);
+      b.setAttribute('aria-selected', String(cur));
+      if (cur) { b.classList.add('cur'); b.innerHTML = icon('check'); }
+      b.appendChild(document.createTextNode(o.trim() || o));
+      b.onclick = () => {
+        const inp = esIn(); inp.value = o; onSheetInput(); sheet.listTyped = false; renderList();
+        try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) { /* not supported */ }
+      };
+      box.appendChild(b);
+    });
+    box.hidden = false;
+    const c = box.querySelector('.es-opt.cur');
+    if (c && !sheet.listTyped) c.scrollIntoView({ block: 'nearest' }); else box.scrollTop = 0;
+  }
+  /** lift the sheet above the on-screen keyboard (iOS / Chrome keep fixed elements behind it) */
+  function placeSheet() {
+    const vv = window.visualViewport;
+    const kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+    $('editSheet').style.setProperty('--kb', Math.round(kb) + 'px');
+    $('editSheet').style.setProperty('--vvh', Math.round(vv ? vv.height : window.innerHeight) + 'px');
+  }
+  /** scroll so the box being edited sits in the free space between the toolbar and the sheet */
+  function revealField() {
+    const f = sheet.f; if (!f) return;
+    const r = groupOf(f).map((x) => els[x.id].getBoundingClientRect())
+      .reduce((a, b) => ({ top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom) }));
+    const top = $('toolbar').getBoundingClientRect().bottom + 8;
+    const bottom = document.querySelector('#editSheet .es-card').getBoundingClientRect().top - 8;
+    if (bottom - top < 40) return;
+    const h = r.bottom - r.top;
+    const dy = h > bottom - top ? r.top - top : (r.top + h / 2) - (top + bottom) / 2;
+    if (Math.abs(dy) > 4) window.scrollBy({ top: dy, behavior: 'smooth' });
+  }
+  function wireTouch() {
+    const apply = () => {
+      document.body.classList.toggle('touch-edit', isTouch());
+    };
+    apply();
+    if (touchMq) { if (touchMq.addEventListener) touchMq.addEventListener('change', apply); else if (touchMq.addListener) touchMq.addListener(apply); }
+    $('pages').addEventListener('pointerdown', onPagesPointerDown, true);
+    $('pages').addEventListener('click', onPagesTap);
+    ['esLine', 'esArea'].forEach((id) => {
+      const inp = $(id);
+      inp.addEventListener('input', onSheetInput);
+      inp.addEventListener('compositionstart', () => { sheet.composing = true; });
+      inp.addEventListener('compositionend', () => { sheet.composing = false; onSheetInput(); });
+      inp.addEventListener('blur', () => { if (sheet.f && !sheet.showErr) { sheet.showErr = true; updateSheetInfo(); } });
+    });
+    $('esLine').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); stepEditor(1); } });
+    // buttons and chips inside the sheet must not steal focus — that would close the phone keyboard
+    document.querySelector('#editSheet .es-card').addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.es-opt, #esPhon, #esPrev, #esNext, #esEmpty')) e.preventDefault();
+    });
+    $('esPrev').onclick = () => stepEditor(-1);
+    $('esNext').onclick = () => stepEditor(1);
+    $('esEmpty').onclick = nextEmpty;
+    $('esDone').onclick = closeEditor;
+    $('esClose').onclick = closeEditor;
+    $('esHelper').onclick = () => { if (sheet.f) helper(sheet.f); };
+    $('esPhon').onclick = () => { if (UDYOG.phonetic) UDYOG.phonetic.toggle(); };
+    // tapping the page behind the sheet jumps straight to that box (or closes the sheet on empty space)
+    $('esBack').addEventListener('click', (e) => {
+      const pg = pageAt(e.clientX, e.clientY);
+      const f = pg && fieldAt(pg, e.clientX, e.clientY);
+      if (f) openEditor(f); else closeEditor();
+    });
+    on('change', syncSheet);
+    if (window.visualViewport) {
+      const vvChange = () => { if (sheet.f) placeSheet(); };
+      window.visualViewport.addEventListener('resize', vvChange);
+      window.visualViewport.addEventListener('scroll', vvChange);
+      window.visualViewport.addEventListener('resize', debounce(revealField, 120));
+    }
   }
 
   /* ---------------- persistence (profiles live in js/store.js) ---------------- */
@@ -669,12 +1210,18 @@
     } catch (_) { /* ignore */ }
   }
   let saving = Promise.resolve();
+  let editGen = 0, savedGen = 0;   // unsaved changes exist while editGen > savedGen
+  const hasUnsaved = () => editGen > savedGen || !!(STORE.hasVolatileFiles && STORE.hasVolatileFiles());
   function saveNow() {
-    const id = currentId, d = data, a = auto;
+    const id = currentId, d = data, a = auto, gen = editGen;
     saving = saving.then(() => STORE.save(id, d, a, UDYOG.checklist ? UDYOG.checklist.progress(d) : null))
       .then(() => {
+        savedGen = Math.max(savedGen, gen);
+        if (editGen > savedGen) return;   // more typing since: the next save will report
         const t = new Date();
-        setStatus('স্বয়ংক্রিয়ভাবে সংরক্ষিত ' + toBn(t.getHours().toString().padStart(2, '0') + ':' + t.getMinutes().toString().padStart(2, '0')));
+        let msg = 'স্বয়ংক্রিয়ভাবে সংরক্ষিত ' + toBn(t.getHours().toString().padStart(2, '0') + ':' + t.getMinutes().toString().padStart(2, '0'));
+        if (STORE.hasVolatileFiles && STORE.hasVolatileFiles()) msg += ' · সংযুক্তি শুধু এই ট্যাবে আছে, ব্রাউজার বন্ধ করলে মুছে যাবে';
+        setStatus(msg);
         emit('saved', id);
       })
       .catch((e) => { console.error(e); setStatus('ব্রাউজারে সংরক্ষণ করা যায়নি — “তথ্য সংরক্ষণ” বাটন দিয়ে ফাইল রাখুন'); });
@@ -682,11 +1229,67 @@
   }
   const saveSoon = debounce(saveNow, 400);
   const renderSoon = debounce(() => { if (document.body.classList.contains('preview')) buildRender(); }, 150);
-  function changed() { saveSoon(); renderSoon(); emit('change'); }
+  function changed() {
+    if (editGen === savedGen) setStatus('সংরক্ষণ হচ্ছে…');
+    editGen++;
+    saveSoon(); renderSoon(); emit('change');
+  }
+
+  /* ---------------- after a reload: where was I? ---------------- */
+  const LAST_KEY = 'udyog-last-field';
+  function rememberField(id) {
+    try {
+      const m = JSON.parse(localStorage.getItem(LAST_KEY) || '{}') || {};
+      if (m[currentId] === id) return;
+      m[currentId] = id; localStorage.setItem(LAST_KEY, JSON.stringify(m));
+    } catch (_) { /* ignore */ }
+  }
+  function lastField() {
+    try { const id = (JSON.parse(localStorage.getItem(LAST_KEY) || '{}') || {})[currentId]; return byId[id] ? id : null; } catch (_) { return null; }
+  }
+  const BN_MONTHS = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+  function whenText(ts) {
+    const d = new Date(ts), now = new Date();
+    const hm = toBn(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
+    if (d.toDateString() === now.toDateString()) return 'আজ ' + hm;
+    return toBn(d.getDate()) + ' ' + BN_MONTHS[d.getMonth()] + ', ' + hm;
+  }
+  function showRestore(meta) {
+    const bar = $('restoreBar');
+    const parts = [];
+    if (meta && meta.updated) parts.push('সর্বশেষ সংরক্ষণ ' + whenText(meta.updated));
+    if (UDYOG.checklist) parts.push(toBn(UDYOG.checklist.progress(data)) + '% পূরণ');
+    $('rbMeta').textContent = parts.join(' · ');
+    const last = lastField(), go = $('rbGo');
+    go.innerHTML = icon(last ? 'arrow-right' : 'list-checks');
+    go.appendChild(document.createTextNode(last ? ' যেখানে ছিলেন সেখানে যান' : ' পরের খালি ঘর'));
+    go.onclick = () => {
+      hide();
+      const id = last || (missingFields().filter(Boolean)[0] || {}).id;
+      if (id) focusField(id); else toast('সব প্রয়োজনীয় ঘর পূরণ হয়েছে', 3000, 'ok');
+    };
+    bar.hidden = false;
+    let timer = null;
+    function hide() { bar.hidden = true; clearTimeout(timer); }
+    $('rbClose').onclick = hide;
+    on('input', hide);
+    on('profile', hide);
+    // the 15 s countdown starts only once the form is on screen (it may open on the policy page)
+    const startTimer = () => { if (!timer && document.documentElement.classList.contains('mode-form')) timer = setTimeout(hide, 15000); };
+    startTimer();
+    if (!timer) new MutationObserver((_, mo) => { startTimer(); if (timer || bar.hidden) mo.disconnect(); })
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  }
 
   function sanitize(obj) {
     const d = {}, a = {};
-    if (obj && obj.data) for (const k in obj.data) if (isDataKey(k) && typeof obj.data[k] === 'string') d[k] = obj.data[k];
+    const isImg = (k) => k === '_photoSrc' || (byId[k] && byId[k].kind === 'image');
+    if (obj && obj.data) for (const k in obj.data) {
+      const v = obj.data[k];
+      if (!isDataKey(k) || typeof v !== 'string') continue;
+      if (isImg(k) && !/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v)) continue;   // only embedded pictures, never outside links
+      d[k] = v;
+    }
     if (obj && obj.auto) for (const k in obj.auto) if (byId[k]) a[k] = !!obj.auto[k];
     return { data: d, auto: a };
   }
@@ -807,6 +1410,8 @@
   /* ---------------- wire up ---------------- */
   function wire() {
     sidebarUI();
+    wireTouch();
+    wireCombo();
     $('zoomIn').onclick = () => zoom(0.1);
     $('zoomOut').onclick = () => zoom(-0.1);
     $('zoomFit').onclick = () => zoom(0);
@@ -820,7 +1425,7 @@
       });
       changed(); toast(settings.bnDigits ? 'সংখ্যা এখন বাংলায় (০-৯)' : 'সংখ্যা এখন ইংরেজিতে (0-9)', 0, 'ok');
     };
-    $('preview').onchange = (e) => { document.body.classList.toggle('preview', e.target.checked); if (e.target.checked) buildRender(); };
+    $('preview').onchange = (e) => { comboClose(); document.body.classList.toggle('preview', e.target.checked); if (e.target.checked) buildRender(); };
     $('clearAll').onclick = () => {
       if (!confirm('এই প্রোফাইলের ফরমের সব তথ্য মুছে ফেলবেন? (এটি ফেরত আনা যাবে না, আগে “তথ্য সংরক্ষণ” করে রাখতে পারেন)')) return;
       setAll({}, {}); saveNow(); toast('ফরম খালি করা হয়েছে', 0, 'ok');
@@ -828,18 +1433,34 @@
     $('printBtn').onclick = doPrint;
     $('pdfBtn').onclick = exportPdf;
     window.addEventListener('beforeprint', () => { flushActive(); buildRender(); emit('beforeprint'); });
-    $('datePick').addEventListener('change', onDatePicked);
+    ['dobY', 'dobM'].forEach((id) => $(id).addEventListener('change', () => { fillDays(); dobPreview(); }));
+    $('dobD').addEventListener('change', dobPreview);
+    $('dobOk').onclick = () => closeDob('ok');
+    $('dobCancel').onclick = () => closeDob();
+    $('dobClear').onclick = () => closeDob('clear');
+    $('dobPop').addEventListener('click', (e) => { if (e.target.id === 'dobPop') closeDob(); });
+    $('dobPop').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); closeDob(); }
+      if (e.key === 'Enter' && dobChosen()) { e.preventDefault(); closeDob('ok'); }
+    });
     $('staffOk').onclick = () => closeStaff(true);
     $('staffCancel').onclick = () => closeStaff(false);
-    $('staffPop').addEventListener('keydown', (e) => { if (e.key === 'Enter') closeStaff(true); if (e.key === 'Escape') closeStaff(false); });
+    $('staffPop').addEventListener('keydown', (e) => { if (e.key === 'Enter') closeStaff(true); if (e.key === 'Escape') { e.stopPropagation(); closeStaff(false); } });
     $('staffPop').addEventListener('click', (e) => { if (e.target.id === 'staffPop') closeStaff(false); });
     $('drawerClose').onclick = () => drawer.close();
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); const b = $('saveJson'); if (b) b.click(); }
+      if (e.key === 'Escape' && sheet.f && $('staffPop').hidden && $('dobPop').hidden) { closeEditor(); return; }
       if (e.key === 'Escape' && document.body.classList.contains('sb-open')) { openSidebar(false); return; }
       if (e.key === 'Escape' && !$('drawer').hidden && !document.querySelector('.modal:not([hidden])')) drawer.close();
     });
-    window.addEventListener('beforeunload', () => { flushActive(); saveNow(); });
+    window.addEventListener('beforeunload', (e) => {
+      flushActive();
+      const unsaved = hasUnsaved();
+      saveNow();
+      if (unsaved) { e.preventDefault(); e.returnValue = ''; return ''; }   // browser shows “Leave site?”
+    });
+    on('input', (id) => rememberField(id));
   }
 
   /* ---------------- public core API ---------------- */
@@ -853,7 +1474,7 @@
     setAll, switchProfile, saveNow, saveSettings, changed, refreshField: (id) => refresh(byId[id]),
     applyAuto: () => { computeAuto(data, auto).forEach((id) => refresh(byId[id])); checkTotals(); changed(); },
     processImage, fileToImage, canvasBytes, buildPdfBytes, fileBase, focusField, flushActive, need, icon,
-    pdfExtras: [], drawer, missingFields,
+    pdfExtras: [], drawer, missingFields, openEditor, closeEditor, isTouch,
     photoEditor: null, checklist: null
   };
 
@@ -869,10 +1490,11 @@
     applyZoom();
     FIELDS.forEach(refresh);
     checkTotals();
-    if (Object.keys(data).length) setStatus('আগের পূরণকৃত তথ্য ফিরিয়ে আনা হয়েছে');
+    const restored = Object.keys(data).length > 0;
     document.dispatchEvent(new CustomEvent('udyog:ready'));
     emit('profile', currentId);
     emit('change');
+    if (restored) showRestore(cur.meta);
     // warm up the PDF library in the background so the first download is quick
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 2500));
     idle(() => need('pdf').catch(() => {}));

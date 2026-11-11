@@ -45,6 +45,8 @@
 
   const S = {
     usingFallback: () => !db,
+    /** attachments that live only in memory (no IndexedDB) and are lost when the page is closed */
+    hasVolatileFiles: () => !db && !!mem && Object.keys(mem.files || {}).length > 0,
     getCurrent() { try { return localStorage.getItem(CUR_KEY); } catch (_) { return null; } },
     setCurrent(id) { try { localStorage.setItem(CUR_KEY, id); } catch (_) { /* ignore */ } },
 

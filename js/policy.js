@@ -9,7 +9,7 @@
   const SKEY = 'udyog-settings';
   const DL = { y: 2026, m: 11, d: 30 };              // last date of application
   const MAX_AGE = 28, MAX_FIN = 2000000;
-  const money = (n) => '৳ ' + toBn(Math.round(n).toLocaleString('en-IN'));
+  const money = (n) => toBn(Math.round(n).toLocaleString('en-IN')) + ' টাকা';
   const lakh = (n) => toBn((n / 100000).toLocaleString('en-IN', { maximumFractionDigits: 2 })) + ' লাখ';
 
   function getS() { try { return JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch (e) { return {}; } }
@@ -112,6 +112,30 @@
     if (n) U.toast('নীতিমালা পাতায় দেওয়া জন্ম তারিখ/টাকার হিসাব ফরমে বসানো হয়েছে', 4000, 'ok');
   }
 
+  /* ---------- date of birth as দিন / মাস / বছর (the browser's date box shows mm/dd/yyyy in English) ---------- */
+  const MONTHS = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+  function dobSelects() {
+    const dS = $('elDobD'), mS = $('elDobM'), yS = $('elDobY'), hid = $('elDob');
+    const opt = (sel, v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+    opt(dS, '', 'দিন'); opt(mS, '', 'মাস'); opt(yS, '', 'বছর');
+    MONTHS.forEach((n, i) => opt(mS, i + 1, n));
+    for (let y = DL.y - 14; y >= 1960; y--) opt(yS, y, toBn(y));
+    const fillDays = () => {
+      const n = new Date(+yS.value || 2000, +mS.value || 1, 0).getDate(), keep = dS.value;
+      while (dS.options.length > 1) dS.remove(1);
+      for (let d = 1; d <= (mS.value ? n : 31); d++) opt(dS, d, toBn(d));
+      dS.value = keep && +keep <= n ? keep : '';
+    };
+    fillDays();
+    const sync = () => {
+      const y = yS.value, m = mS.value, d = dS.value;
+      hid.value = y && m && d ? y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0') : '';
+      hid.dispatchEvent(new Event('change'));
+    };
+    [yS, mS].forEach((s) => s.addEventListener('change', () => { fillDays(); sync(); }));
+    dS.addEventListener('change', sync);
+  }
+
   /* ---------- flow ---------- */
   function start() { $('skipNext').checked = !!getS().skipPolicy; openModal('noticeModal'); }
   function wire() {
@@ -150,6 +174,7 @@
         selectTab(n); n.focus();
       });
     });
+    dobSelects();
     $('elDob').addEventListener('change', checkElig);
     document.querySelectorAll('.pv-qs input').forEach((i) => i.addEventListener('change', checkElig));
     $('calcNeed').addEventListener('input', calc); $('calcOwn').addEventListener('input', calc);
