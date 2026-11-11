@@ -132,6 +132,8 @@
       btn.innerHTML = '<span class="sw-text">' + U.icon('keyboard') + ' বাংলা টাইপিং <small>Ctrl+M</small></span>' +
         '<span class="sw' + (on ? ' on' : '') + '" aria-hidden="true"></span>';
       document.body.classList.toggle('phonetic-on', on);
+      const chip = document.getElementById('esPhon');   // the same switch inside the mobile editor sheet
+      if (chip) { chip.classList.toggle('on', on); chip.setAttribute('aria-pressed', String(on)); }
     }
     function toggle() {
       U.settings.phonetic = !U.settings.phonetic; U.saveSettings(); st = null; paint();
@@ -141,7 +143,7 @@
     paint();
 
     const target = (el) => {
-      if (!el || !el.classList || !el.classList.contains('f')) return null;
+      if (!el || !el.classList || !(el.classList.contains('f') || el.classList.contains('es-in'))) return null;
       const f = U.byId[el.dataset.field];
       return (f && !f.latin && f.kind !== 'char') ? f : null;
     };
@@ -187,5 +189,35 @@
     }, true);
     document.addEventListener('mousedown', () => { st = null; }, true);
     document.addEventListener('focusout', () => { st = null; }, true);
+
+    /* Phone keyboards send no usable key codes (key = "Unidentified"), so there the English word is
+     * converted when it is finished: after a space or punctuation, or when the box is left. */
+    function convertTail(el, sepLen) {
+      const caret = el.selectionStart; if (caret == null) return false;
+      const before = el.value.slice(0, caret - sepLen);
+      const m = /[A-Za-z^`]+$/.exec(before); if (!m) return false;
+      const out = convert(m[0]), start = before.length - m[0].length;
+      el.setRangeText(out, start, before.length, 'preserve');
+      const nc = caret - m[0].length + out.length;
+      try { el.setSelectionRange(nc, nc); } catch (_) { /* not supported */ }
+      return true;
+    }
+    document.addEventListener('input', (e) => {
+      if (!U.settings.phonetic || e.isComposing || !target(e.target)) return;
+      const d = e.data || '';
+      if (!/[\s.,;:!?।)\-]$/.test(d)) return;
+      const el = e.target;
+      convertTail(el, 1);
+      if (d.endsWith('.')) {   // দাঁড়ি, except inside numbers (২.৫)
+        const c = el.selectionStart, prev = el.value[c - 2] || '';
+        if (el.value[c - 1] === '.' && !/[0-9০-৯]/.test(prev)) { el.setRangeText('।', c - 1, c, 'end'); }
+      }
+    }, true);   // capture: runs before the field's own input handler reads the value
+
+    U.phonetic = {
+      toggle,
+      /** convert an unfinished English word before the caret; true if the text changed */
+      flush: (el) => !!(U.settings.phonetic && target(el) && convertTail(el, 0))
+    };
   });
 })(typeof window !== 'undefined' ? window : globalThis);
