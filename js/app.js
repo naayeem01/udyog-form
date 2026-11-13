@@ -10,7 +10,7 @@
   const OLD_STORE = 'udyog-form-v1', SETTINGS_KEY = 'udyog-settings';
   const PADX = 3, PADY = 2.5, LHF = 1.42, MINFS = 6;
   const DEADLINE = { y: 2026, m: 11, d: 30 };          // আবেদনের শেষ তারিখ ৩০ নভেম্বর ২০২৬
-  const PDF_SCALE = 4;                                   // text layer resolution in PDF (about 288 dpi)
+  const PDF_SCALE = 4;                                   // text layer resolution in PDF (about 288 dpi); phones use less, see pdfScale()
 
   const byId = {}; FIELDS.forEach((f) => (byId[f.id] = f));
   let data = {}, auto = {}, currentId = null;
@@ -642,7 +642,10 @@
   }
   const pageHasData = (p, d) => FIELDS.some((f) => f.page === p && d[f.id]);
   function canvasBytes(c, type, q) {
-    return new Promise((res) => c.toBlob((b) => b.arrayBuffer().then((ab) => res(new Uint8Array(ab))), type || 'image/png', q));
+    return new Promise((res, rej) => c.toBlob((b) => {
+      if (!b) { rej(new Error('canvas memory')); return; }   // the browser could not encode: usually out of memory
+      b.arrayBuffer().then((ab) => res(new Uint8Array(ab)), rej);
+    }, type || 'image/png', q));
   }
   function fileBase(d) {
     d = d || data;
@@ -650,29 +653,44 @@
     return 'UDYOG-Form' + (n ? '-' + n : '');
   }
   function download(blob, name) {
+    if (inApp()) { openFileSheet(blob, name); return; }   // Facebook & co. ignore <a download>
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
   /** Build the filled PDF. d = data object (default: current form). opts.extras=false skips attachments. */
+  /** text-layer resolution: lower on phones (less memory, faster), lowest on low-memory phones */
+  function pdfScale() {
+    if (!isPhoneLike()) return PDF_SCALE;
+    return navigator.deviceMemory && navigator.deviceMemory <= 2 ? 2.5 : 3;
+  }
+  const breath = () => new Promise((r) => setTimeout(r, 16));   // let the progress bar repaint between heavy steps
   async function buildPdfBytes(d, opts) {
     d = d || data; opts = opts || {};
+    const prog = opts.onProgress || (() => {});
+    const scale = opts.scale || pdfScale();
+    prog('লাইব্রেরি লোড হচ্ছে…', 0.03);
     await need('pdf');
     await document.fonts.ready;
+    prog('মূল ফরম খোলা হচ্ছে…', 0.1); await breath();
     const doc = await PDFLib.PDFDocument.load(b64ToBytes(window.UDYOG_PDF_B64));
     const pages = doc.getPages();
-    for (let p = 1; p <= PG.count; p++) {
-      if (!pageHasData(p, d)) continue;
-      const c = await drawPage(p, PDF_SCALE, d);
+    const todo = []; for (let p = 1; p <= PG.count; p++) if (pageHasData(p, d)) todo.push(p);
+    for (let k = 0; k < todo.length; k++) {
+      const p = todo[k];
+      prog('পৃষ্ঠা ' + toBn(k + 1) + '/' + toBn(todo.length) + ' তৈরি হচ্ছে…', 0.15 + 0.6 * k / Math.max(1, todo.length)); await breath();
+      const c = await drawPage(p, scale, d);
       const png = await doc.embedPng(await canvasBytes(c));
       const pg = pages[p - 1]; const { width, height } = pg.getSize();
       pg.drawImage(png, { x: 0, y: 0, width, height });
       c.width = c.height = 0;
     }
     const warnings = [];
-    if (opts.extras !== false) {
+    if (opts.extras !== false && UDYOG.pdfExtras.length) {
+      prog('সংযুক্তি যোগ হচ্ছে…', 0.8); await breath();
       for (const fn of UDYOG.pdfExtras) await fn(doc, { profileId: opts.profileId || currentId, data: d, warnings });
     }
+    prog('ফাইল তৈরি হচ্ছে…', 0.92); await breath();
     doc.setTitle('উদ্যোগ (UDYOG) আবেদন ফরম' + (d.p1_01bn ? ' – ' + d.p1_01bn : ''));
     doc.setSubject('UDYOG Application Form');
     doc.setModificationDate(new Date());
@@ -689,22 +707,155 @@
     setTimeout(() => miss.forEach((f) => els[f.id] && els[f.id].classList.remove('missing')), 8000);
     return miss.length;
   }
+  /** a message people can act on, instead of a technical error */
+  function friendlyError(e) {
+    const m = String((e && (e.message || e.name)) || e || '');
+    if (/memory|allocation|RangeError|canvas|out of/i.test(m) || (e && e.name === 'RangeError'))
+      return 'ফোনের মেমরি কম পড়েছে — অন্য অ্যাপ ও ট্যাব বন্ধ করে আবার চেষ্টা করুন, বা সংযুক্তি কমিয়ে দিন।';
+    if (/লোড করা যায়নি|load|network|fetch/i.test(m)) return 'ফাইল লোড হয়নি — ইন্টারনেট সংযোগ দেখে পেজটি রিলোড করে আবার চেষ্টা করুন।';
+    return m;
+  }
   async function exportPdf() {
-    const btn = $('pdfBtn'); btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = icon('loader-circle', 'spin') + ' তৈরি হচ্ছে…';
+    const btn = $('pdfBtn');
+    if (btn.disabled) return;
+    btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = icon('loader-circle', 'spin') + ' তৈরি হচ্ছে…';
+    const phone = isPhoneLike();
     try {
       flushActive();
       const miss = markMissing();
-      const out = await buildPdfBytes();
-      download(new Blob([out], { type: 'application/pdf' }), fileBase() + '.pdf');
-      let msg = miss ? `পিডিএফ ডাউনলোড হয়েছে। লক্ষ্য করুন: ${toBn(miss)}টি প্রয়োজনীয় ঘর খালি (চেকলিস্ট দেখুন)।` : 'পিডিএফ ডাউনলোড হয়েছে';
-      if (out.warnings.length) msg += ' ' + out.warnings.join(' ');
-      toast(msg, 6000, miss || out.warnings.length ? 'warn' : 'ok');
-      if (UDYOG.signReminder) UDYOG.signReminder('pdf');
+      const onProgress = (t, f) => busy(t, f);
+      let out, lowRes = false;
+      try { out = await buildPdfBytes(null, { onProgress }); }
+      catch (e1) {   // most often memory on small phones: try once more at a lower resolution
+        console.warn('PDF: retrying at lower resolution', e1);
+        lowRes = true;
+        out = await buildPdfBytes(null, { onProgress, scale: 2 });
+      }
+      busy('তৈরি হয়ে গেছে', 1);
+      const name = fileBase() + '.pdf', blob = new Blob([out], { type: 'application/pdf' });
+      const notes = [];
+      if (miss) notes.push(`লক্ষ্য করুন: ${toBn(miss)}টি প্রয়োজনীয় ঘর খালি (চেকলিস্ট দেখুন)।`);
+      if (out.warnings.length) notes.push(out.warnings.join(' '));
+      if (lowRes) notes.push('ফোনের মেমরি কম, তাই একটু কম রেজোলিউশনে তৈরি হয়েছে।');
+      busyEnd();
+      if (!phone) {
+        download(blob, name);
+        toast(['পিডিএফ ডাউনলোড হয়েছে।'].concat(notes).join(' '), 6000, notes.length ? 'warn' : 'ok');
+        if (UDYOG.signReminder) UDYOG.signReminder('pdf');
+      } else {
+        openFileSheet(blob, name, { title: 'পিডিএফ তৈরি হয়েছে', warn: notes.join(' '), onDone: () => UDYOG.signReminder && UDYOG.signReminder('pdf') });
+      }
     } catch (e) {
-      console.error(e); toast('পিডিএফ তৈরি করা যায়নি: ' + e.message, 6000, 'err');
+      busyEnd();
+      console.error(e); toast('পিডিএফ তৈরি করা যায়নি: ' + friendlyError(e), 9000, 'err');
     } finally { btn.disabled = false; btn.innerHTML = old; }
   }
+
+  /* ---------------- phones & in-app browsers (Facebook, Messenger, Instagram …) ----------------
+   * In-app browsers ignore <a download>, blob links and window.print(); phones also refuse a download that
+   * starts seconds after the tap. So on phones the finished file is offered in a sheet: share / download / open,
+   * each started by its own tap, and in-app visitors get a one-tap way to Chrome (Android) or clear steps (iOS). */
+  const UA = navigator.userAgent || '';
+  const FAKE_UA = (/[?&]ua=(fb|fbios)(&|$)/.exec(location.search) || [])[1];   // test hook: ?ua=fb / ?ua=fbios
+  const inApp = () => !!FAKE_UA || /FBAN|FBAV|FB_IAB|FB4A|FBIOS|Messenger|Instagram|Line\/|; wv\)/i.test(UA);
+  const isIOS = () => FAKE_UA === 'fbios' || (!FAKE_UA && (/iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)));
+  const isAndroid = () => FAKE_UA === 'fb' || (!FAKE_UA && /Android/i.test(UA));
+  const isPhoneLike = () => inApp() || isTouch() || !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  function cleanUrl() {
+    try { const u = new URL(location.href); u.searchParams.delete('ua'); u.hash = ''; return u.href; } catch (_) { return location.href; }
+  }
+  function chromeIntent() {
+    try {
+      const u = new URL(cleanUrl());
+      if (!/^https?:$/.test(u.protocol)) return '';
+      return 'intent://' + u.host + u.pathname + u.search + '#Intent;scheme=' + u.protocol.slice(0, -1) +
+        ';package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(u.href) + ';end';
+    } catch (_) { return ''; }
+  }
+  function copyLink() {
+    const url = cleanUrl();
+    const ok = () => toast('লিংক কপি হয়েছে — Chrome বা Safari খুলে ঠিকানার ঘরে পেস্ট করুন', 5000, 'ok');
+    const fallback = () => {
+      const t = document.createElement('textarea'); t.value = url; t.setAttribute('readonly', '');
+      Object.assign(t.style, { position: 'fixed', top: '0', left: '0', opacity: '0' });
+      document.body.appendChild(t); t.select(); t.setSelectionRange(0, url.length);
+      let done = false; try { done = document.execCommand('copy'); } catch (_) { done = false; }
+      t.remove();
+      if (done) ok(); else window.prompt('এই লিংকটি কপি করুন:', url);
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(url).then(ok, fallback); else fallback();
+  }
+  /** fill every "how to leave the in-app browser" block for this phone */
+  function setupInappGuides() {
+    const intent = chromeIntent(), android = isAndroid() && !!intent, ios = isIOS();
+    document.querySelectorAll('.js-ia-chrome').forEach((a) => { a.hidden = !android; if (android) a.href = intent; });
+    document.querySelectorAll('.js-ia-ios').forEach((x) => { x.hidden = !ios; });
+    document.querySelectorAll('.js-ia-other').forEach((x) => { x.hidden = ios || android; });
+    document.querySelectorAll('.js-ia-copy').forEach((b) => { b.onclick = copyLink; });
+  }
+  function showInappBar() {
+    if (!inApp()) return;
+    setupInappGuides();
+    $('inappBar').hidden = false;
+    $('iaClose').onclick = () => { $('inappBar').hidden = true; };
+  }
+  const sizeText = (n) => (n >= 1048576 ? digits((n / 1048576).toFixed(1), true) + ' MB' : digits(String(Math.max(1, Math.round(n / 1024))), true) + ' KB');
+  let fileUrl = null, fileDone = null;
+  function openFileSheet(blob, name, o) {
+    o = o || {};
+    closeFileSheet(true);
+    fileUrl = URL.createObjectURL(blob);
+    fileDone = o.onDone || null;
+    $('fsTitle').textContent = o.title || 'ফাইল তৈরি হয়েছে';
+    $('fsMeta').textContent = name + ' · ' + sizeText(blob.size);
+    const warn = [o.warn || ''];
+    if (blob.size > 15 * 1048576) warn.push('ফাইলটি বড় (' + sizeText(blob.size) + ') — “শেয়ার / সেভ” দিয়ে সেভ করলে সহজ হবে।');
+    const w = warn.filter(Boolean).join(' ');
+    $('fsWarn').textContent = w; $('fsWarn').hidden = !w;
+    let file = null;
+    try { file = new File([blob], name, { type: blob.type || 'application/octet-stream' }); } catch (_) { file = null; }
+    let canShare = false;
+    try { canShare = !!(file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); } catch (_) { canShare = false; }
+    const share = $('fsShare'), dl = $('fsDownload'), op = $('fsOpen');
+    share.hidden = !canShare;
+    dl.href = fileUrl; dl.download = name;
+    op.href = fileUrl; op.hidden = !/pdf/.test(blob.type) || inApp();
+    // the most reliable button goes first and is highlighted
+    [share, dl, op].forEach((b) => b.classList.remove('primary'));
+    (canShare ? share : dl).classList.add('primary');
+    $('fsInapp').hidden = !inApp();
+    if (inApp()) setupInappGuides();
+    share.onclick = async () => {
+      try { await navigator.share({ files: [file], title: name }); finishFileSheet(); }
+      catch (e) { if (e && e.name !== 'AbortError') toast('শেয়ার করা যায়নি — “ডাউনলোড করুন” চেষ্টা করুন', 4000, 'warn'); }
+    };
+    dl.onclick = () => { setTimeout(finishFileSheet, 800); };
+    $('fsClose').onclick = () => closeFileSheet();
+    $('fileSheet').hidden = false;
+    (canShare ? share : dl).focus({ preventScroll: true });
+  }
+  function finishFileSheet() {
+    const cb = fileDone; closeFileSheet();
+    if (cb) cb();
+  }
+  function closeFileSheet(silent) {
+    if (!silent) fileDone = null;
+    $('fileSheet').hidden = true;
+    if (fileUrl) { const u = fileUrl; setTimeout(() => URL.revokeObjectURL(u), 120000); fileUrl = null; }   // late, so a running download can finish
+  }
+  /* ----- progress overlay for long jobs ----- */
+  function busy(text, frac) {
+    $('busy').hidden = false;
+    $('busyText').textContent = text;
+    $('busyBar').style.width = Math.round(Math.max(0.03, Math.min(1, frac || 0)) * 100) + '%';
+  }
+  function busyEnd() { $('busy').hidden = true; }
   async function doPrint() {
+    if (inApp()) {   // window.print() does nothing inside Facebook / Messenger
+      showInappBar(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      toast('Facebook/Messenger-এর ভেতরে প্রিন্ট হয় না — “পিডিএফ” বাটন দিয়ে ফাইল নিন, অথবা Chrome/Safari-এ খুলুন', 7000, 'warn');
+      return;
+    }
     flushActive();
     const miss = markMissing();
     if (miss) toast(`লক্ষ্য করুন: ${toBn(miss)}টি প্রয়োজনীয় ঘর খালি।`, 4000, 'warn');
@@ -1412,6 +1563,7 @@
     sidebarUI();
     wireTouch();
     wireCombo();
+    $('fileSheet').addEventListener('click', (e) => { if (e.target.id === 'fileSheet') closeFileSheet(); });
     $('zoomIn').onclick = () => zoom(0.1);
     $('zoomOut').onclick = () => zoom(-0.1);
     $('zoomFit').onclick = () => zoom(0);
@@ -1450,6 +1602,7 @@
     $('drawerClose').onclick = () => drawer.close();
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); const b = $('saveJson'); if (b) b.click(); }
+      if (e.key === 'Escape' && !$('fileSheet').hidden) { closeFileSheet(); return; }
       if (e.key === 'Escape' && sheet.f && $('staffPop').hidden && $('dobPop').hidden) { closeEditor(); return; }
       if (e.key === 'Escape' && document.body.classList.contains('sb-open')) { openSidebar(false); return; }
       if (e.key === 'Escape' && !$('drawer').hidden && !document.querySelector('.modal:not([hidden])')) drawer.close();
@@ -1474,11 +1627,12 @@
     setAll, switchProfile, saveNow, saveSettings, changed, refreshField: (id) => refresh(byId[id]),
     applyAuto: () => { computeAuto(data, auto).forEach((id) => refresh(byId[id])); checkTotals(); changed(); },
     processImage, fileToImage, canvasBytes, buildPdfBytes, fileBase, focusField, flushActive, need, icon,
-    pdfExtras: [], drawer, missingFields, openEditor, closeEditor, isTouch,
+    pdfExtras: [], drawer, missingFields, openEditor, closeEditor, isTouch, inApp, openFileSheet, busy, busyEnd, friendlyError,
     photoEditor: null, checklist: null
   };
 
   async function init() {
+    try { showInappBar(); } catch (e) { console.warn(e); }   // warn Facebook/Messenger visitors before they start filling
     loadSettings();
     await loadFont();
     let cur;

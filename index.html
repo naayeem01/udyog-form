@@ -16,6 +16,24 @@
 </head>
 <body>
 
+<!-- opened inside Facebook / Messenger / Instagram: downloads and print do not work there -->
+<div class="inapp-bar" id="inappBar" role="alert" hidden>
+  <div class="ia-in">
+    <i data-icon="triangle-alert"></i>
+    <div class="ia-text">
+      <b>Facebook/Messenger-এর ভেতরের ব্রাউজারে খোলা হয়েছে</b>
+      <span>এখানে পিডিএফ ডাউনলোড ও প্রিন্ট কাজ নাও করতে পারে। <b>ফরম পূরণের আগেই</b> Chrome/Safari-এ খুলুন — এখানে দেওয়া তথ্য অন্য ব্রাউজারে যাবে না।</span>
+      <p class="ia-steps js-ia-ios" hidden>উপরে ডানে <b>⋯</b> বা <b>শেয়ার</b> চাপুন → <b>“Open in Safari” / “বাইরের ব্রাউজারে খুলুন”</b></p>
+      <p class="ia-steps js-ia-other" hidden>উপরে ডানে <b>⋮</b> চাপুন → <b>“Open in Chrome” / “ব্রাউজারে খুলুন”</b></p>
+      <div class="ia-actions">
+        <a class="ia-btn primary js-ia-chrome" hidden><i data-icon="external-link"></i> Chrome-এ খুলুন</a>
+        <button type="button" class="ia-btn js-ia-copy"><i data-icon="copy"></i> লিংক কপি করুন</button>
+      </div>
+    </div>
+    <button type="button" class="ia-x" id="iaClose" aria-label="বন্ধ করুন"><i data-icon="x"></i></button>
+  </div>
+</div>
+
 <!-- ======================= POLICY (compact, shown first, no scripts needed) ======================= -->
 <div id="policyView" class="policy-view">
   <header class="pv-bar">
@@ -354,6 +372,37 @@
       <button type="button" id="esDone" class="primary"><i data-icon="check"></i><span>ঠিক আছে</span></button>
     </div>
   </div>
+</div>
+
+<!-- the finished file: download / share / open from a fresh tap (phones block late automatic downloads) -->
+<div class="modal" id="fileSheet" hidden role="dialog" aria-modal="true" aria-labelledby="fsTitle">
+  <div class="modal-card fs-card">
+    <div class="fs-head">
+      <span class="fs-ic"><i data-icon="file-text"></i></span>
+      <div class="fs-title"><b id="fsTitle">ফাইল তৈরি হয়েছে</b><small id="fsMeta"></small></div>
+      <button type="button" class="es-x" id="fsClose" aria-label="বন্ধ করুন"><i data-icon="x"></i></button>
+    </div>
+    <p class="fs-warn" id="fsWarn" hidden></p>
+    <div class="fs-inapp" id="fsInapp" hidden>
+      <p><b>Facebook/Messenger-এর ভেতরে ডাউনলোড প্রায়ই কাজ করে না।</b> নিচের “শেয়ার” দিয়ে সেভ করুন, না হলে লিংক Chrome/Safari-এ খুলে আবার পূরণ করুন।</p>
+      <p class="ia-steps js-ia-ios" hidden>উপরে ডানে <b>⋯</b> বা <b>শেয়ার</b> চাপুন → <b>“Open in Safari” / “বাইরের ব্রাউজারে খুলুন”</b></p>
+      <p class="ia-steps js-ia-other" hidden>উপরে ডানে <b>⋮</b> চাপুন → <b>“Open in Chrome” / “ব্রাউজারে খুলুন”</b></p>
+      <div class="ia-actions">
+        <a class="ia-btn primary js-ia-chrome" hidden><i data-icon="external-link"></i> Chrome-এ খুলুন</a>
+        <button type="button" class="ia-btn js-ia-copy"><i data-icon="copy"></i> লিংক কপি করুন</button>
+      </div>
+    </div>
+    <div class="fs-actions">
+      <button type="button" class="fs-btn" id="fsShare"><i data-icon="upload"></i><span><b>শেয়ার / সেভ করুন</b><small>Files, Drive, WhatsApp…</small></span></button>
+      <a class="fs-btn" id="fsDownload"><i data-icon="download"></i><span><b>ডাউনলোড করুন</b><small>ফোনের Downloads ফোল্ডারে</small></span></a>
+      <a class="fs-btn" id="fsOpen" target="_blank" rel="noopener"><i data-icon="eye"></i><span><b>খুলে দেখুন</b><small>সেখান থেকেও সেভ/প্রিন্ট করা যায়</small></span></a>
+    </div>
+    <p class="fs-note">পিডিএফ প্রিন্ট করে নিজ হাতে স্বাক্ষর করুন, তারপর ব্যাংক শাখায় জমা দিন।</p>
+  </div>
+</div>
+
+<div class="busy" id="busy" hidden role="status" aria-live="polite">
+  <div class="busy-card"><i data-icon="loader-circle" class="spin"></i><b id="busyText">তৈরি হচ্ছে…</b><div class="busy-bar"><i id="busyBar"></i></div><small>পেজ বন্ধ করবেন না</small></div>
 </div>
 
 <!-- searchable suggestion list for boxes like জেলা / উপজেলা (desktop) -->
